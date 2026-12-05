@@ -155,7 +155,7 @@ path, temporary-directory, locale, and platform runtime variables plus the
 `AGENTIC_BENCHMARK_*` contract variables. The parent environment is not copied.
 To opt in to a provider credential or other required variable, set
 `AGENTIC_BENCHMARK_PASSTHROUGH_ENV` to a comma-separated allowlist, for example
-`OPENAI_API_KEY` or `OPENAI_API_KEY,GH_TOKEN`. Values not named in this
+`CODEX_API_KEY` or `CODEX_API_KEY,COPILOT_GITHUB_TOKEN`. Values not named in this
 allowlist are unavailable to both the scenario adapter and its checks. Keep the
 allowlist limited to the selected provider; explicit short credential values
 are also redacted from runner output and durable artifacts.

@@ -1167,6 +1167,7 @@ class PureTests(unittest.TestCase):
             cli.assert_called_once_with(
                 root, 'prompt', output=root / 'message.txt', provider='gemini',
                 readonly=False, timeout=None, model='gemini-model',
+                api_key_env='GEMINI_API_KEY',
             )
 
             agentic.run_agent(
@@ -1177,6 +1178,7 @@ class PureTests(unittest.TestCase):
             codex.assert_called_once_with(
                 root, 'prompt', output=root / 'message.txt', readonly=False,
                 schema=None, timeout=None, model='codex-model', reasoning_effort='max',
+                api_key_env='CODEX_API_KEY',
             )
 
             agentic.run_agent(

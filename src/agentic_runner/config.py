@@ -43,19 +43,27 @@ WORKFLOW_MODES = ("quick", "standard", "strict")
 DEFAULT_SECURITY_MODE = "trusted"
 DEFAULT_INIT_SECURITY_MODE = "trusted"
 PROVIDER_SANDBOX_ENV = {
-    "codex": ("OPENAI_API_KEY",),
+    "codex": ("CODEX_API_KEY",),
     "gemini": ("GEMINI_API_KEY",),
     "claude": ("ANTHROPIC_API_KEY",),
-    "copilot": ("GH_TOKEN",),
+    "copilot": ("COPILOT_GITHUB_TOKEN",),
     "openrouter": (),
 }
 PROVIDER_API_KEY_ENV = {
+    "codex": "CODEX_API_KEY",
+    "gemini": "GEMINI_API_KEY",
+    "claude": "ANTHROPIC_API_KEY",
+    "copilot": "COPILOT_GITHUB_TOKEN",
+    "openrouter": "OPENROUTER_API_KEY",
+}
+PROVIDER_RUNTIME_API_KEY_ENV = {
     "codex": "OPENAI_API_KEY",
     "gemini": "GEMINI_API_KEY",
     "claude": "ANTHROPIC_API_KEY",
-    "copilot": "GH_TOKEN",
+    "copilot": "COPILOT_GITHUB_TOKEN",
     "openrouter": "OPENROUTER_API_KEY",
 }
+COPILOT_PROVIDER_BASE_URL_ENV = "COPILOT_PROVIDER_BASE_URL"
 SANDBOX_BUILD_TIMEOUT = 1800
 SANDBOX_BUILD_OUTPUT_CHARS = 2000
 SANDBOX_BUILD_TRUNCATION_MARKER = (
@@ -154,13 +162,13 @@ _PROVIDER_RUNTIME_ENV_ALLOWLIST = frozenset({
     "TMPDIR", "TMP", "TEMP", "LANG", "LC_ALL", "LC_CTYPE", "LC_MESSAGES",
     "TERM", "COLORTERM", "NO_COLOR", "CI", "APPDATA", "LOCALAPPDATA",
     "PROGRAMDATA", "SYSTEMROOT", "SystemRoot", "WINDIR", "ComSpec", "COMSPEC",
-    "GH_HOST", "COPILOT_GH_HOST",
+    "GH_HOST", "COPILOT_GH_HOST", "COPILOT_PROVIDER_BASE_URL",
     "PATHEXT",
 })
 _PROVIDER_RUNTIME_ENV_ALLOWLIST_CASEFOLDED = frozenset(
     name.casefold() for name in _PROVIDER_RUNTIME_ENV_ALLOWLIST
 )
-AUTH_MODES = ("native_cli", "api_key", "both")
+AUTH_MODES = ("api_key",)
 ENVIRONMENT_NAME_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 _PROVIDER_CONTROL_ENV_NAMES = frozenset({
     "BASH_ENV", "CDPATH", "CLASSPATH", "COMSPEC", "DYLD_INSERT_LIBRARIES",
@@ -322,34 +330,39 @@ def _validate_provider_credential_name(name: str, field: str) -> None:
 def provider_process_environment(provider: str, api_key_env: str | None) -> dict[str, str]:
     """Return a sanitized environment with only the selected credential."""
     canonical = PROVIDER_API_KEY_ENV.get(provider)
+    runtime_canonical = PROVIDER_RUNTIME_API_KEY_ENV.get(provider, canonical)
     selected_name = api_key_env or canonical
     if api_key_env is not None:
         _validate_provider_credential_name(api_key_env, "api_key_env")
+    copilot_byok = provider == "copilot" and selected_name == "COPILOT_PROVIDER_API_KEY"
     environment = {
         name: value for name, value in os.environ.items()
         if name.casefold() in _PROVIDER_RUNTIME_ENV_ALLOWLIST_CASEFOLDED
+        and (
+            name.casefold() != COPILOT_PROVIDER_BASE_URL_ENV.casefold()
+            or copilot_byok
+        )
     }
     value = os.environ.get(selected_name) if selected_name else None
     if value and selected_name:
         # Keep the explicitly configured name for sandbox pass-through, and
-        # map aliases to the provider's canonical name for native CLIs.
+        # map aliases to the provider CLI's runtime credential name.
         environment[selected_name] = value
-    if value and canonical:
-        environment[canonical] = value
+    # Copilot's BYOK credential is a model-provider key, not a GitHub token.
+    # Do not alias it to COPILOT_GITHUB_TOKEN, which would make Copilot try to
+    # use the model key for GitHub authentication.
+    if value and runtime_canonical and not copilot_byok:
+        environment[runtime_canonical] = value
     return environment
 
 
 def auth_mode_for_settings(settings: dict[str, Any]) -> str:
-    """Resolve the explicit or compatibility authentication mode."""
-    provider = str(settings.get("provider", "codex"))
+    """Resolve the required API-key authentication mode."""
     configured = settings.get("auth")
     if configured is None:
-        if provider == "openrouter" or settings.get("api_key_env") is not None:
-            return "api_key"
-        return "native_cli"
-    if configured == "native":
-        configured = "native_cli"
+        return "api_key"
     if configured not in AUTH_MODES:
+        provider = str(settings.get("provider", "codex"))
         raise ValueError(
             f"{provider} auth must be one of: {', '.join(AUTH_MODES)}"
         )
@@ -363,10 +376,24 @@ def sandbox_env_for_provider(provider: str, sandbox: dict[str, Any] | None,
     if provider == "openrouter":
         return []
     if api_key_env is not None:
-        return [name for name in configured if name == api_key_env]
+        expected = {api_key_env}
+        if provider == "copilot" and api_key_env == "COPILOT_PROVIDER_API_KEY":
+            expected.add(COPILOT_PROVIDER_BASE_URL_ENV)
+        return [name for name in configured if name in expected]
     expected = set(PROVIDER_SANDBOX_ENV.get(provider, ()))
     matched = [name for name in configured if name in expected]
     return matched
+
+
+def sandbox_required_env_for_provider(provider: str,
+                                      api_key_env: str | None) -> tuple[str, ...]:
+    """Return all host variables required by a provider in an isolated sandbox."""
+    if not api_key_env or provider == "openrouter":
+        return ()
+    required = [api_key_env]
+    if provider == "copilot" and api_key_env == "COPILOT_PROVIDER_API_KEY":
+        required.append(COPILOT_PROVIDER_BASE_URL_ENV)
+    return tuple(required)
 
 
 def _agent_settings_from_config(data: dict[str, Any], section: str, *,
@@ -493,8 +520,6 @@ def _agent_settings_from_config(data: dict[str, Any], section: str, *,
         raise ValueError(f"{section}.allow_custom_endpoint must be a boolean")
     if api_key_env is not None:
         _validate_provider_credential_name(api_key_env, f"{section}.api_key_env")
-    if auth == "native":
-        auth = "native_cli"
     if auth is not None and auth not in AUTH_MODES:
         raise ValueError(f"{section}.auth must be one of: {', '.join(AUTH_MODES)}")
     if provider == "openrouter":
@@ -514,13 +539,12 @@ def _agent_settings_from_config(data: dict[str, Any], section: str, *,
     elif allow_custom_endpoint:
         raise ValueError(f"{section}.allow_custom_endpoint is only valid for openrouter")
     else:
-        auth = auth or ("api_key" if api_key_env is not None else "native_cli")
-        if auth == "native_cli" and api_key_env is not None:
+        auth = auth or "api_key"
+        if auth != "api_key":
             raise ValueError(
-                f"{section}.api_key_env requires auth=api_key or auth=both"
+                f"{section}.auth must be api_key; native CLI authentication is not supported"
             )
-        if auth in {"api_key", "both"}:
-            api_key_env = api_key_env or PROVIDER_API_KEY_ENV[provider]
+        api_key_env = api_key_env or PROVIDER_API_KEY_ENV[provider]
         if max_tool_turns is not None or command_timeout is not None or allow_network or json_mode:
             raise ValueError(
                 f"{section}.max_tool_turns, {section}.command_timeout_seconds, and "
@@ -541,7 +565,7 @@ def _agent_settings_from_config(data: dict[str, Any], section: str, *,
         model=model,
         reasoning_effort=reasoning,
         timeout_seconds=timeout,
-        auth=auth or "native_cli",
+        auth=auth or "api_key",
         api_key_env=api_key_env,
         base_url=base_url,
         allow_custom_endpoint=allow_custom_endpoint,
@@ -709,20 +733,31 @@ def preflight_agent_settings(*settings: dict[str, Any],
         auth = auth_mode_for_settings(item)
         api_key_env = (
             api_key_env_for_provider(provider, item.get("api_key_env"))
-            if auth in {"api_key", "both"} else None
+            if auth == "api_key" else None
         )
         if api_key_env is not None:
             if not os.environ.get(api_key_env):
                 credential = "GitHub token" if provider == "copilot" else "API key"
                 raise RuntimeError(f"{provider.title()} {credential} is missing; set ${api_key_env}")
+            required_env = sandbox_required_env_for_provider(provider, api_key_env)
+            for name in required_env:
+                if not os.environ.get(name):
+                    raise RuntimeError(
+                        f"{provider.title()} environment variable is missing; set ${name}"
+                    )
         if sandbox and sandbox.get("enabled"):
             selected_env = sandbox_env_for_provider(provider, sandbox, api_key_env)
+            required_env = sandbox_required_env_for_provider(provider, api_key_env)
             # OpenRouter sends its API request from the host. Its sandbox is
             # only used for scoped tool commands, so the API credential must
             # not be required or passed into that container.
-            if provider != "openrouter" and api_key_env and api_key_env not in selected_env:
+            missing_configured = [
+                name for name in required_env if name not in selected_env
+            ]
+            if missing_configured:
+                names = ", ".join(f"${name}" for name in missing_configured)
                 raise RuntimeError(
-                    f"{provider.title()} credential ${api_key_env} must be listed in sandbox.pass_env"
+                    f"{provider.title()} environment variables {names} must be listed in sandbox.pass_env"
                 )
             missing_env = [
                 name for name in selected_env
@@ -743,10 +778,10 @@ def preflight_agent_settings(*settings: dict[str, Any],
             executable = shutil.which(provider)
         if not executable:
             install_hint = {
-                "codex": "install/authenticate the Codex CLI",
-                "gemini": "install/authenticate Gemini CLI",
-                "claude": "install/authenticate Claude Code",
-                "copilot": "install/authenticate GitHub Copilot CLI",
+                "codex": "install Codex CLI and set CODEX_API_KEY",
+                "gemini": "install Gemini CLI and set GEMINI_API_KEY",
+                "claude": "install Claude Code and set ANTHROPIC_API_KEY",
+                "copilot": "install GitHub Copilot CLI and set COPILOT_GITHUB_TOKEN",
             }.get(provider, "install the provider CLI")
             if provider == "copilot":
                 install_hint += (
@@ -981,7 +1016,8 @@ def default_provider_settings(provider: str) -> dict[str, Any]:
         "reasoning_effort": None,
         "timeout_seconds": DEFAULT_DEVELOPER_TIMEOUT,
         "host": None,
-        "auth": "native_cli",
+        "auth": "api_key",
+        "api_key_env": PROVIDER_API_KEY_ENV[provider],
     }
     if provider == "openrouter":
         settings.update({

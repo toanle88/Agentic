@@ -14,17 +14,22 @@ Install or make available:
 
 The target must be an existing GitHub repository with an `origin` remote and a resolvable default branch.
 
-Authenticate once:
+Authenticate GitHub operations and export the API credential for the provider
+selected in `agent_config.json`:
 
 ```bash
 gh auth login
-# Authenticate the provider selected in agent_config.json, for example:
-codex login       # Codex
-# gemini           # Gemini CLI
-# claude           # Claude Code
-# copilot          # GitHub Copilot CLI
+export CODEX_API_KEY='your-key'
+# export GEMINI_API_KEY='your-key'
+# export ANTHROPIC_API_KEY='your-key'
+# export COPILOT_GITHUB_TOKEN='your-token'
 # export OPENROUTER_API_KEY='your-key'
 ```
+
+Agentic uses API-key or provider-token authentication for every provider; it
+does not use native CLI or OAuth login state. Never put credential values in
+`agent_config.json`. For isolated mode, list the selected variable in
+`sandbox.pass_env` as described in the [configuration guide](configuration.md).
 
 ## Install Agentic
 

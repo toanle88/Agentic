@@ -92,7 +92,7 @@
         "reasoning_effort": { "type": ["string", "null"] },
         "timeout_seconds": { "type": ["integer", "null"], "minimum": 1, "maximum": 86400 },
         "executable_path": { "type": ["string", "null"], "minLength": 1, "description": "Copilot executable path; use an image-visible path in isolated mode" },
-        "auth": { "enum": ["native_cli", "api_key", "both"], "default": "native_cli", "description": "Authentication mode; api_key and both use api_key_env or the provider default" },
+        "auth": { "enum": ["api_key"], "default": "api_key", "description": "API-key or provider-token authentication using api_key_env or the provider default" },
         "api_key_env": { "type": "string", "pattern": "^[A-Za-z_][A-Za-z0-9_]*$" },
         "base_url": { "type": "string", "format": "uri" },
         "allow_custom_endpoint": { "type": "boolean", "default": false, "description": "Allow an arbitrary HTTPS OpenRouter host; HTTP is never permitted" },

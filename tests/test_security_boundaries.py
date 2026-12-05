@@ -485,16 +485,16 @@ class ReadOnlyBoundaryTests(unittest.TestCase):
 
     def test_provider_specific_credentials_are_redacted_in_adversarial_forms(self):
         credentials = {
-            "OPENAI_API_KEY": "sk-proj-synthetic-openai-123456",
+            "CODEX_API_KEY": "sk-proj-synthetic-openai-123456",
             "GEMINI_API_KEY": "AIza-synthetic-gemini-123456",
             "ANTHROPIC_API_KEY": "sk-ant-synthetic-claude-123456",
-            "GH_TOKEN": "ghp-synthetic-copilot-123456",
+            "COPILOT_GITHUB_TOKEN": "ghp-synthetic-copilot-123456",
             "OPENROUTER_API_KEY": "or-synthetic-router-123456",
             "CUSTOM_PROVIDER_TOKEN": "custom-synthetic-token-123456",
         }
         payloads = (
-            'OPENAI_API_KEY="{}"\nAuthorization:\n Bearer {}\n'.format(
-                credentials["OPENAI_API_KEY"], credentials["OPENAI_API_KEY"]
+            'CODEX_API_KEY="{}"\nAuthorization:\n Bearer {}\n'.format(
+                credentials["CODEX_API_KEY"], credentials["CODEX_API_KEY"]
             ),
             '{{"GEMINI_API_KEY": "{}"}}\ncommand output: token={}\n'.format(
                 credentials["GEMINI_API_KEY"], credentials["GEMINI_API_KEY"]
@@ -502,8 +502,8 @@ class ReadOnlyBoundaryTests(unittest.TestCase):
             "ANTHROPIC_API_KEY: '{}'\nerror: api-key={}\n".format(
                 credentials["ANTHROPIC_API_KEY"], credentials["ANTHROPIC_API_KEY"]
             ),
-            "GH_TOKEN={}\nGITHUB_TOKEN: {}\n".format(
-                credentials["GH_TOKEN"], credentials["GH_TOKEN"]
+            "COPILOT_GITHUB_TOKEN={}\nGITHUB_TOKEN: {}\n".format(
+                credentials["COPILOT_GITHUB_TOKEN"], credentials["COPILOT_GITHUB_TOKEN"]
             ),
             "OPENROUTER_API_KEY={}\nBearer {}\n".format(
                 credentials["OPENROUTER_API_KEY"], credentials["OPENROUTER_API_KEY"]
@@ -518,10 +518,10 @@ class ReadOnlyBoundaryTests(unittest.TestCase):
                     "codex", "gemini", "claude", "copilot", "openrouter",
                 )},
                 {
-                    "codex": "OPENAI_API_KEY",
+                    "codex": "CODEX_API_KEY",
                     "gemini": "GEMINI_API_KEY",
                     "claude": "ANTHROPIC_API_KEY",
-                    "copilot": "GH_TOKEN",
+                    "copilot": "COPILOT_GITHUB_TOKEN",
                     "openrouter": "OPENROUTER_API_KEY",
                 },
             )
@@ -530,10 +530,11 @@ class ReadOnlyBoundaryTests(unittest.TestCase):
             )
             self.assertEqual(custom_environment["ANTHROPIC_API_KEY"], credentials["CUSTOM_PROVIDER_TOKEN"])
             self.assertEqual(custom_environment["CUSTOM_PROVIDER_TOKEN"], credentials["CUSTOM_PROVIDER_TOKEN"])
-            self.assertNotIn("OPENAI_API_KEY", custom_environment)
-            self.assertNotIn("GH_TOKEN", custom_environment)
+            self.assertNotIn("CODEX_API_KEY", custom_environment)
+            self.assertNotIn("COPILOT_GITHUB_TOKEN", custom_environment)
             canonical_environment = provider_process_environment("codex", None)
-            self.assertEqual(canonical_environment["OPENAI_API_KEY"], credentials["OPENAI_API_KEY"])
+            self.assertEqual(canonical_environment["CODEX_API_KEY"], credentials["CODEX_API_KEY"])
+            self.assertEqual(canonical_environment["OPENAI_API_KEY"], credentials["CODEX_API_KEY"])
             self.assertNotIn("ANTHROPIC_API_KEY", canonical_environment)
             for payload in payloads:
                 redacted = redact_secrets(payload)
@@ -550,7 +551,42 @@ class ReadOnlyBoundaryTests(unittest.TestCase):
         ):
             environment = provider_process_environment("codex", "SERVICE_VALUE")
         self.assertNotIn("SERVICE_VALUE", environment)
+        self.assertNotIn("CODEX_API_KEY", environment)
         self.assertNotIn("OPENAI_API_KEY", environment)
+
+    def test_codex_agentic_key_maps_to_cli_key_in_isolated_environment(self):
+        with tempfile.TemporaryDirectory() as temp, patch.dict(
+            "os.environ", {"CODEX_API_KEY": "codex-secret"}, clear=True
+        ):
+            root = Path(temp)
+            captured = {}
+
+            def fake_stream(argv, cwd, **kwargs):
+                captured.update(kwargs)
+                captured["process_argv"] = sandbox_command(
+                    argv, cwd, kwargs["sandbox"],
+                    pass_env=kwargs["sandbox_pass_env"], env=kwargs["env"],
+                )
+                return CompletedProcess(argv, 0, stdout="done")
+
+            with patch("agentic_execution.streamed_command", side_effect=fake_stream):
+                ok, message = agentic_execution.run_codex(
+                    root, "prompt", output=root / "provider.txt",
+                    sandbox={
+                        "enabled": True,
+                        "image": "agent-image",
+                        "pass_env": ["CODEX_API_KEY"],
+                    },
+                )
+
+        self.assertTrue(ok)
+        self.assertEqual(message, "done")
+        self.assertEqual(
+            captured["sandbox_pass_env"], ["CODEX_API_KEY", "OPENAI_API_KEY"],
+        )
+        self.assertEqual(captured["env"]["OPENAI_API_KEY"], "codex-secret")
+        env_index = captured["process_argv"].index("OPENAI_API_KEY")
+        self.assertEqual(captured["process_argv"][env_index - 1], "--env")
 
     def test_provider_environment_uses_runtime_allowlist(self):
         with patch.dict(
@@ -584,6 +620,37 @@ class ReadOnlyBoundaryTests(unittest.TestCase):
             "UNRELATED_SETTING",
         ):
             self.assertNotIn(name, environment)
+
+    def test_copilot_byok_key_is_not_mapped_to_github_token(self):
+        with patch.dict(
+            "os.environ",
+            {
+                "COPILOT_PROVIDER_API_KEY": "provider-key",
+                "COPILOT_PROVIDER_BASE_URL": "https://provider.example.test",
+            },
+            clear=True,
+        ):
+            environment = provider_process_environment(
+                "copilot", "COPILOT_PROVIDER_API_KEY",
+            )
+        self.assertEqual(environment["COPILOT_PROVIDER_API_KEY"], "provider-key")
+        self.assertEqual(
+            environment["COPILOT_PROVIDER_BASE_URL"],
+            "https://provider.example.test",
+        )
+        self.assertNotIn("COPILOT_GITHUB_TOKEN", environment)
+
+    def test_copilot_endpoint_is_not_inherited_by_github_token_runs(self):
+        with patch.dict(
+            "os.environ",
+            {
+                "COPILOT_GITHUB_TOKEN": "github-token",
+                "COPILOT_PROVIDER_BASE_URL": "https://provider.example.test",
+            },
+            clear=True,
+        ):
+            environment = provider_process_environment("copilot", "COPILOT_GITHUB_TOKEN")
+        self.assertNotIn("COPILOT_PROVIDER_BASE_URL", environment)
 
     def test_provider_environment_rejects_control_credential_names(self):
         with patch.dict("os.environ", {"PYTHONPATH": "/untrusted/code"}, clear=True):
@@ -2113,13 +2180,13 @@ class ReadOnlyBoundaryTests(unittest.TestCase):
     def test_sandbox_passes_only_named_environment_credentials(self):
         settings = validate_sandbox({
             "enabled": True, "engine": "docker", "image": "test-image",
-            "pass_env": ["OPENAI_API_KEY"],
+            "pass_env": ["CODEX_API_KEY"],
         })
-        with patch.dict("os.environ", {"OPENAI_API_KEY": "secret-value"}, clear=True):
+        with patch.dict("os.environ", {"CODEX_API_KEY": "secret-value"}, clear=True):
             command = sandbox_command(["codex", "--version"], Path("/tmp/worktree"), settings)
         self.assertIn("--env", command)
         env_index = command.index("--env")
-        self.assertEqual(command[env_index + 1], "OPENAI_API_KEY")
+        self.assertEqual(command[env_index + 1], "CODEX_API_KEY")
         self.assertNotIn("secret-value", command)
 
     def test_sandbox_can_forward_a_provider_host_from_child_environment(self):

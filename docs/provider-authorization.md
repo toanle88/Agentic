@@ -5,6 +5,13 @@ developer, reviewer, or investigator turn. The policy fields are
 `read_files`, `search_files`, `edit_files`, `create_files`, `git_read`,
 `run_checks`, `network`, and `allow_dangerous`.
 
+All providers use caller-supplied API credentials. Agentic does not support
+provider OAuth or native login state. The defaults are `CODEX_API_KEY`,
+`GEMINI_API_KEY`, `ANTHROPIC_API_KEY`, `COPILOT_GITHUB_TOKEN`, and
+`OPENROUTER_API_KEY`; `api_key_env` can select a role-specific environment
+variable. Copilot BYOK uses `COPILOT_PROVIDER_API_KEY` with
+`COPILOT_PROVIDER_BASE_URL`.
+
 The matrix below describes the effective command boundary. A cell marked
 “reject” means the adapter fails closed during configuration or command
 construction; it does not silently approximate the requested capability.

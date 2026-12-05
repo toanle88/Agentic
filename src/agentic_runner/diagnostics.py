@@ -22,6 +22,7 @@ from .config import (
     load_config,
     preflight_security,
     sandbox_env_for_provider,
+    sandbox_required_env_for_provider,
 )
 from .execution import _doctor_public_detail
 from .execution_stream import _process_group_kwargs, _stop_process_tree
@@ -55,17 +56,6 @@ def _github_environment(host: str) -> dict[str, str]:
     environment = os.environ.copy()
     environment["GH_HOST"] = host
     return environment
-
-# These are documented, read-only provider status commands.  Their output is
-# deliberately discarded; only the exit status is used to distinguish an
-# authenticated provider from an installed but unusable CLI.  Native providers
-# without a documented noninteractive status command are handled as an
-# explicit, nonblocking skip below.
-PROVIDER_AUTH_STATUS_ARGS = {
-    "codex": ("login", "status"),
-    "claude": ("auth", "status"),
-}
-
 
 def _run_configured_command(
     argv: list[str], cwd: Path, *, timeout: int | None,
@@ -429,23 +419,26 @@ def run_doctor(
                 auth_mode = auth_mode_for_settings(settings)
                 api_key_env = (
                     api_key_env_for_provider(provider, settings.get("api_key_env"))
-                    if auth_mode in {"api_key", "both"} else None
+                    if auth_mode == "api_key" else None
                 )
+                required_env = sandbox_required_env_for_provider(provider, api_key_env)
+                credential_env = required_env or ((api_key_env,) if api_key_env else ())
                 credential_set = (
-                    bool(os.environ.get(api_key_env)) if api_key_env else None
+                    all(os.environ.get(name) for name in credential_env)
+                    if credential_env else None
                 )
                 sandbox_passed = (
-                    api_key_env in sandbox_env_for_provider(
-                        provider, loaded.get("sandbox"), api_key_env,
+                    all(
+                        name in sandbox_env_for_provider(
+                            provider, loaded.get("sandbox"), api_key_env,
+                        )
+                        for name in sandbox_required_env_for_provider(provider, api_key_env)
                     )
                     if api_key_env and provider != "openrouter"
                     and loaded.get("sandbox", {}).get("enabled") else None
                 )
                 executable = None
                 provider_ok = False
-                native_ok: bool | None = None
-                native_detail = "native CLI authentication was not selected"
-                native_required = False
                 if provider == "openrouter":
                     add_skip(
                         "agent", f"{role_name} provider ({provider})",
@@ -456,8 +449,9 @@ def run_doctor(
                     pass_env = sandbox_env_for_provider(
                         provider, loaded["sandbox"], api_key_env,
                     )
+                    missing_pass_env = [name for name in required_env if name not in pass_env]
                     missing_env = [name for name in pass_env if not os.environ.get(name)]
-                    if pass_env:
+                    if pass_env and not missing_pass_env:
                         detail = (
                             "configured environment credentials are set"
                             if not missing_env else
@@ -465,11 +459,10 @@ def run_doctor(
                         )
                         add_check("agent", f"{role_name} sandbox credentials", not missing_env, detail)
                     else:
-                        if api_key_env:
-                            add_check(
-                                "agent", f"{role_name} sandbox credentials", False,
-                                "configured API credential environment variable is not listed in sandbox.pass_env",
-                            )
+                        add_check(
+                            "agent", f"{role_name} sandbox credentials", False,
+                            "required provider credentials are not listed in sandbox.pass_env",
+                        )
                     if engine_path and image_ok:
                         image_executable = settings.get("executable_path") or provider
                         executable = str(image_executable)
@@ -489,11 +482,6 @@ def run_doctor(
                         add_check(
                             "agent", f"{role_name} provider ({provider})", False,
                             "provider executable was not probed because the sandbox engine or image is unavailable",
-                        )
-                    if auth_mode in {"native_cli", "both"}:
-                        native_detail = (
-                            "native CLI authentication is selected; the sandbox image is responsible "
-                            "for its login state"
                         )
                 else:
                     resolved = resolve_provider_executable(
@@ -534,66 +522,23 @@ def run_doctor(
                         else:
                             detail = "executable not found on PATH"
                     add_check("agent", f"{role_name} provider ({provider})", provider_ok, detail)
-                    auth_args = PROVIDER_AUTH_STATUS_ARGS.get(provider)
-                    native_required = bool(auth_args)
-                    if auth_mode not in {"native_cli", "both"}:
-                        native_ok = None
-                        native_detail = "native CLI authentication was not checked because API-key mode is selected"
-                    elif executable and provider_ok and auth_args:
-                        native_ok, _auth_output = probe(
-                            [executable, *auth_args], repo, timeout=30,
-                        )
-                        native_detail = (
-                            "provider authentication is available" if native_ok else
-                            "provider is not authenticated or its auth status could not be checked"
-                        )
-                    elif not executable:
-                        native_ok = False
-                        native_detail = "authentication was not checked because the executable is unavailable"
-                    elif not provider_ok:
-                        native_ok = False
-                        native_detail = "authentication was not checked because the executable failed its version check"
-                    else:
-                        native_ok = False
-                        native_detail = (
-                            "provider CLI has no documented noninteractive authentication "
-                            "status check"
-                        )
-                api_required = auth_mode in {"api_key", "both"}
                 api_ok = (
                     bool(credential_set)
                     and (sandbox_passed is not False)
-                    if api_required else True
+                    if api_key_env else False
                 )
-                if auth_mode == "native_cli":
-                    auth_ok = bool(native_ok)
-                    auth_required = native_required
-                    auth_status = None if native_required else "skip"
-                    auth_detail = f"mode: native CLI; status: {native_detail}"
-                elif auth_mode == "api_key":
-                    auth_ok = api_ok
-                    auth_required = True
-                    auth_status = None
-                    credential_label = "GitHub token" if provider == "copilot" else "API key"
-                    sandbox_detail = (
-                        "; sandbox: passed" if sandbox_passed is True else
-                        "; sandbox: not included" if sandbox_passed is False else ""
-                    )
-                    auth_detail = (
-                        f"mode: API key ({credential_label}); "
-                        f"status: {'set' if credential_set else 'missing'}{sandbox_detail}"
-                    )
-                else:
-                    native_component_ok = bool(native_ok) if native_required else True
-                    auth_ok = api_ok and native_component_ok
-                    auth_required = True
-                    auth_status = None
-                    credential_label = "GitHub token" if provider == "copilot" else "API key"
-                    auth_detail = (
-                        "mode: both; "
-                        f"{credential_label}: {'set' if credential_set else 'missing'}; "
-                        f"native CLI: {native_detail}"
-                    )
+                auth_ok = api_ok
+                auth_required = True
+                auth_status = None
+                credential_label = "GitHub token" if provider == "copilot" else "API key"
+                sandbox_detail = (
+                    "; sandbox: passed" if sandbox_passed is True else
+                    "; sandbox: not included" if sandbox_passed is False else ""
+                )
+                auth_detail = (
+                    f"mode: API key ({credential_label}); "
+                    f"status: {'set' if credential_set else 'missing'}{sandbox_detail}"
+                )
                 add_check(
                     "agent", f"{role_name} agent authentication ({provider})",
                     auth_ok, auth_detail,

@@ -38,11 +38,11 @@ Authenticate before the first run:
 
 ```bash
 gh auth login
-# Authenticate the provider selected in agent_config.json.
-codex login       # Codex
-# gemini           # Gemini CLI's authentication flow
-# claude           # Claude Code's authentication flow
-# copilot          # Copilot CLI's authentication flow
+# Export the API key or provider token selected in agent_config.json.
+export CODEX_API_KEY='...'
+# export GEMINI_API_KEY='...'
+# export ANTHROPIC_API_KEY='...'
+# export COPILOT_GITHUB_TOKEN='...'
 # export OPENROUTER_API_KEY='...'
 ```
 
@@ -109,8 +109,8 @@ agentic init --agents  # optional starter AGENTS.md
 
 Review `agent_config.json` and replace the detected command with the target project's real fast checks. See the [configuration guide](https://toanle88.github.io/Agentic/configuration/).
 
-Initialization defaults to trusted host execution so it works with the
-provider authentication already installed on the host. To use isolation,
+Initialization defaults to trusted host execution so provider CLIs can reach
+the API credentials exported in the host environment. To use isolation,
 provide an image containing the provider and project tools:
 
 ```bash
@@ -162,9 +162,8 @@ settings from the reviewer:
 ```
 
 Supported providers are `codex`, `gemini`, `claude`, `copilot`, and
-`openrouter`. Native CLI login remains the default. Any provider can instead
-use an environment-backed credential with `auth: "api_key"` and
-`api_key_env` (or by setting `api_key_env` alone):
+`openrouter`. Every provider uses an environment-backed API key or provider
+token. Set `api_key_env` to override the provider default:
 
 ```json
 {
@@ -175,12 +174,13 @@ use an environment-backed credential with `auth: "api_key"` and
 }
 ```
 
-Provider defaults are `OPENAI_API_KEY`, `GEMINI_API_KEY`,
-`ANTHROPIC_API_KEY`, and `GH_TOKEN` (GitHub token) for Codex, Gemini, Claude,
-and Copilot. OpenRouter uses `OPENROUTER_API_KEY` by default. Export the
-selected variable before running Agentic; never put a credential value in
+Provider defaults are `CODEX_API_KEY`, `GEMINI_API_KEY`,
+`ANTHROPIC_API_KEY`, and `COPILOT_GITHUB_TOKEN` for Codex, Gemini, Claude, and
+Copilot. OpenRouter uses `OPENROUTER_API_KEY` by default. Export the selected
+variable before running Agentic; never put a credential value in
 `agent_config.json`. For isolated mode, also list the selected variable in
-`sandbox.pass_env`.
+`sandbox.pass_env`. Copilot BYOK can use `COPILOT_PROVIDER_API_KEY` together
+with the provider's `COPILOT_PROVIDER_BASE_URL` environment variable.
 
 Run the environment diagnostic before the first issue:
 
