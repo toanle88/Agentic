@@ -80,6 +80,19 @@ class ConfigurationTests(unittest.TestCase):
         )
         self._trust_prompt.start()
         self.addCleanup(self._trust_prompt.stop)
+        self._provider_credentials = patch.dict(
+            os.environ,
+            {
+                'CODEX_API_KEY': 'codex-test-key',
+                'GEMINI_API_KEY': 'gemini-test-key',
+                'ANTHROPIC_API_KEY': 'claude-test-key',
+                'COPILOT_GITHUB_TOKEN': 'copilot-test-token',
+                'OPENROUTER_API_KEY': 'openrouter-test-key',
+            },
+            clear=False,
+        )
+        self._provider_credentials.start()
+        self.addCleanup(self._provider_credentials.stop)
 
     def test_doctor_status_labels_use_shared_tty_styling_and_plain_fallback(self):
         class TTYBuffer(io.StringIO):
@@ -558,6 +571,41 @@ class ConfigurationTests(unittest.TestCase):
         self.assertEqual(config['reviewer_agent']['auth'], 'api_key')
         self.assertEqual(config['reviewer_agent']['api_key_env'], 'REVIEW_GITHUB_TOKEN')
 
+    def test_provider_auth_is_api_key_only(self):
+        for auth in ('native_cli', 'native', 'both'):
+            with self.subTest(auth=auth), tempfile.TemporaryDirectory() as temp:
+                path = Path(temp) / 'agent_config.json'
+                path.write_text(json.dumps({
+                    'test_commands': [['true']],
+                    'developer': {'provider': 'codex', 'auth': auth},
+                }))
+                with self.assertRaisesRegex(ValueError, 'api_key'):
+                    agentic.load_config(path)
+
+    def test_checked_in_schema_is_api_key_only(self):
+        schema = json.loads(
+            (Path(__file__).resolve().parents[1] / 'agent_config.schema.json').read_text(
+                encoding='utf-8'
+            )
+        )
+        auth = schema['$defs']['agent']['properties']['auth']
+        self.assertEqual(auth['enum'], ['api_key'])
+        self.assertEqual(auth['default'], 'api_key')
+
+    def test_default_provider_settings_select_api_key_credentials(self):
+        expected = {
+            'codex': 'CODEX_API_KEY',
+            'gemini': 'GEMINI_API_KEY',
+            'claude': 'ANTHROPIC_API_KEY',
+            'copilot': 'COPILOT_GITHUB_TOKEN',
+            'openrouter': 'OPENROUTER_API_KEY',
+        }
+        for provider, credential in expected.items():
+            with self.subTest(provider=provider):
+                settings = agentic_config.default_provider_settings(provider)
+                self.assertEqual(settings['auth'], 'api_key')
+                self.assertEqual(settings['api_key_env'], credential)
+
 
     def test_api_key_preflight_checks_trusted_and_isolated_credentials(self):
         settings = {'provider': 'claude', 'api_key_env': 'CLAUDE_TEST_KEY'}
@@ -882,7 +930,7 @@ class ConfigurationTests(unittest.TestCase):
                     'provider': 'openrouter', 'api_key_env': 'OPENROUTER_API_KEY'
                 })
         with patch('agentic.shutil.which', return_value=None):
-            with self.assertRaisesRegex(RuntimeError, 'gemini'):
+            with self.assertRaisesRegex(RuntimeError, 'Gemini'):
                 agentic.preflight_agent_settings({'provider': 'gemini'})
         with patch('agentic.shutil.which', return_value='/usr/bin/codex'):
             agentic.preflight_agent_settings(
@@ -921,7 +969,10 @@ class ConfigurationTests(unittest.TestCase):
             }))
 
             with patch.dict(
-                'os.environ', {'XDG_DATA_HOME': str(data_home), 'COPILOT_PATH': ''},
+                'os.environ', {
+                    'XDG_DATA_HOME': str(data_home), 'COPILOT_PATH': '',
+                    'COPILOT_GITHUB_TOKEN': 'copilot-test-token',
+                },
                 clear=True,
             ), patch('agentic.shutil.which', return_value=None):
                 agentic.preflight_agent_settings({'provider': 'copilot'})
@@ -998,6 +1049,7 @@ class ConfigurationTests(unittest.TestCase):
         sandbox = {
             'enabled': True, 'engine': 'docker', 'image': 'test-image',
             'dockerfile': 'Dockerfile.agentic',
+            'pass_env': ['GEMINI_API_KEY'],
         }
         with patch('agentic.shutil.which', return_value=None):
             agentic.preflight_test_commands(Path('/tmp/repo'), [['missing-tool', '--check']], sandbox=sandbox)
@@ -1030,25 +1082,79 @@ class ConfigurationTests(unittest.TestCase):
     def test_sandbox_credentials_are_selected_per_provider(self):
         sandbox = {
             'enabled': True, 'engine': 'docker', 'image': 'test-image',
-            'pass_env': ['OPENAI_API_KEY', 'ANTHROPIC_API_KEY'],
+            'pass_env': [
+                'CODEX_API_KEY', 'ANTHROPIC_API_KEY',
+                'COPILOT_PROVIDER_API_KEY', 'COPILOT_PROVIDER_BASE_URL',
+            ],
         }
         self.assertEqual(
-            agentic.sandbox_env_for_provider('codex', sandbox), ['OPENAI_API_KEY']
+            agentic.sandbox_env_for_provider('codex', sandbox), ['CODEX_API_KEY']
         )
         self.assertEqual(
             agentic.sandbox_env_for_provider('claude', sandbox), ['ANTHROPIC_API_KEY']
         )
+        self.assertEqual(
+            agentic.sandbox_env_for_provider(
+                'copilot', sandbox, 'COPILOT_PROVIDER_API_KEY',
+            ),
+            ['COPILOT_PROVIDER_API_KEY', 'COPILOT_PROVIDER_BASE_URL'],
+        )
         self.assertEqual(agentic.sandbox_env_for_provider('openrouter', sandbox), [])
 
-    def test_native_cli_sandbox_filter_ignores_unrelated_pass_env(self):
+    def test_copilot_byok_sandbox_requires_and_forwards_base_url(self):
+        sandbox = {
+            'enabled': True, 'engine': 'docker', 'image': 'test-image',
+            'pass_env': ['COPILOT_PROVIDER_API_KEY'],
+        }
+        with patch.dict(
+            agentic.os.environ,
+            {
+                'COPILOT_PROVIDER_API_KEY': 'provider-key',
+                'COPILOT_PROVIDER_BASE_URL': 'https://provider.example.test',
+            },
+            clear=True,
+        ):
+            with self.assertRaisesRegex(RuntimeError, 'COPILOT_PROVIDER_BASE_URL'):
+                agentic.preflight_agent_settings(
+                    {
+                        'provider': 'copilot',
+                        'api_key_env': 'COPILOT_PROVIDER_API_KEY',
+                    },
+                    sandbox=sandbox,
+                )
+            sandbox['pass_env'].append('COPILOT_PROVIDER_BASE_URL')
+            agentic.preflight_agent_settings(
+                {
+                    'provider': 'copilot',
+                    'api_key_env': 'COPILOT_PROVIDER_API_KEY',
+                },
+                sandbox=sandbox,
+            )
+
+    def test_copilot_byok_trusted_preflight_requires_base_url(self):
+        with patch.dict(
+            agentic.os.environ,
+            {'COPILOT_PROVIDER_API_KEY': 'provider-key'},
+            clear=True,
+        ):
+            with self.assertRaisesRegex(RuntimeError, 'COPILOT_PROVIDER_BASE_URL'):
+                agentic.preflight_agent_settings(
+                    {
+                        'provider': 'copilot',
+                        'api_key_env': 'COPILOT_PROVIDER_API_KEY',
+                    }
+                )
+
+    def test_api_key_sandbox_requires_selected_credential_pass_env(self):
         sandbox = {
             'enabled': True, 'engine': 'docker', 'image': 'test-image',
             'pass_env': ['OTHER_PROVIDER_KEY'],
         }
         self.assertEqual(agentic.sandbox_env_for_provider('claude', sandbox), [])
-        with patch.dict(agentic.os.environ, {}, clear=True), \
+        with patch.dict(agentic.os.environ, {'ANTHROPIC_API_KEY': 'claude-test-key'}, clear=True), \
              patch('agentic.shutil.which', return_value='/usr/bin/claude'):
-            agentic.preflight_agent_settings({'provider': 'claude'}, sandbox=sandbox)
+            with self.assertRaisesRegex(RuntimeError, 'sandbox.pass_env'):
+                agentic.preflight_agent_settings({'provider': 'claude'}, sandbox=sandbox)
 
 
     def test_sandbox_image_and_environment_validation_is_strict(self):
@@ -1423,7 +1529,11 @@ class ConfigurationTests(unittest.TestCase):
             with (patch('agentic.installed_git_version', return_value=(2, 48, 0)),
                   patch('agentic.probe', side_effect=fake_probe),
                   patch('agentic.shutil.which', side_effect=fake_which),
-                  patch.dict('os.environ', {}, clear=True),
+                  patch.dict(
+                      'os.environ',
+                      {'COPILOT_GITHUB_TOKEN': 'copilot-test-token'},
+                      clear=True,
+                  ),
                   patch('sys.stdout', new_callable=io.StringIO) as output):
                 result = agentic.doctor(repo, config, json_output=True)
 
@@ -1510,7 +1620,7 @@ class ConfigurationTests(unittest.TestCase):
         self.assertTrue(all(env['GH_HOST'] == 'github.example.com' for env in probe_envs if env))
 
 
-    def test_doctor_skips_undocumented_native_auth_status_probes(self):
+    def test_doctor_reports_api_key_auth_without_native_probes(self):
         with tempfile.TemporaryDirectory() as temp:
             repo = Path(temp)
             config = repo / 'agent_config.json'
@@ -1539,11 +1649,55 @@ class ConfigurationTests(unittest.TestCase):
         self.assertEqual(result, 0)
         for provider, role in (('gemini', 'Developer'), ('copilot', 'Reviewer')):
             check = auth_checks[f'{role} agent authentication ({provider})']
-            self.assertEqual(check['status'], 'skip')
-            self.assertFalse(check['required'])
-            self.assertIn('no documented noninteractive', check['detail'])
+            self.assertEqual(check['status'], 'ok')
+            self.assertTrue(check['required'])
         self.assertNotIn(['/usr/bin/gemini', 'auth', 'status'], probed)
         self.assertNotIn(['/usr/bin/copilot', 'auth', 'status'], probed)
+
+
+    def test_doctor_hides_missing_sandbox_credential_names(self):
+        with tempfile.TemporaryDirectory() as temp:
+            repo = Path(temp)
+            config = repo / 'agent_config.json'
+            config.write_text(json.dumps({
+                'task_source': 'local',
+                'security_mode': 'isolated',
+                'test_commands': [[sys.executable, '-c', 'pass']],
+                'sandbox': {
+                    'enabled': True,
+                    'engine': 'docker',
+                    'image': 'test-image',
+                    'pass_env': [],
+                },
+                'developer': {
+                    'provider': 'codex',
+                    'api_key_env': 'CUSTOM_PROVIDER_KEY',
+                },
+            }))
+
+            def fake_probe(argv, cwd, **kwargs):
+                return True, 'ok'
+
+            with (patch.dict('os.environ', {
+                      'CUSTOM_PROVIDER_KEY': 'custom-secret',
+                  }, clear=True),
+                  patch('agentic.installed_git_version', return_value=(2, 48, 0)),
+                  patch('agentic.probe', side_effect=fake_probe),
+                  patch('agentic.shutil.which', return_value='/usr/bin/docker'),
+                  patch('sys.stdout', new_callable=io.StringIO) as output):
+                result = agentic.doctor(repo, config, json_output=True)
+
+        payload = json.loads(output.getvalue())
+        sandbox_check = next(
+            item for item in payload['checks']
+            if item['name'] == 'Developer sandbox credentials'
+        )
+        self.assertEqual(result, 1)
+        self.assertEqual(
+            sandbox_check['detail'],
+            'required provider credentials are not listed in sandbox.pass_env',
+        )
+        self.assertNotIn('CUSTOM_PROVIDER_KEY', output.getvalue())
 
 
     def test_doctor_reports_configuration_failure_reason_in_human_and_json_output(self):
@@ -1933,6 +2087,7 @@ class ConfigurationTests(unittest.TestCase):
                     'engine': 'docker',
                     'image': 'test-image',
                     'allow_network': True,
+                    'pass_env': ['CODEX_API_KEY'],
                 },
             }))
 

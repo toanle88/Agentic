@@ -590,7 +590,7 @@ def run_agent(worktree: Path, prompt: str, *, output: Path,
     auth = auth_mode_for_settings(selected)
     selected_env = (
         api_key_env_for_provider(provider, selected.get("api_key_env"))
-        if auth in {"api_key", "both"} else None
+        if auth == "api_key" else None
     )
     if sandbox is not None:
         provider_sandbox = dict(sandbox)
@@ -601,6 +601,10 @@ def run_agent(worktree: Path, prompt: str, *, output: Path,
         if (
             selected_env and canonical_env and selected_env != canonical_env
             and selected_env in provider_sandbox["pass_env"]
+            and not (
+                provider == "copilot"
+                and selected_env == "COPILOT_PROVIDER_API_KEY"
+            )
         ):
             provider_sandbox["pass_env"].append(canonical_env)
     if selected.get("model") is not None:

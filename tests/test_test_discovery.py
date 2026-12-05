@@ -588,7 +588,7 @@ class TestDiscovery(unittest.TestCase):
         self.assertEqual(events[0], "preflight")
         self.assertEqual(events[1][0], "discovery")
         self.assertTrue(events[1][1]["enabled"])
-        self.assertIn("OPENAI_API_KEY", events[1][2])
+        self.assertIn("CODEX_API_KEY", events[1][2])
 
 
 if __name__ == "__main__":

@@ -150,7 +150,7 @@ class AgentSettings:
     executable_path: str | None = None
     host: str | None = None
     permission_policy: dict[str, bool] | None = None
-    auth: str = "native_cli"
+    auth: str = "api_key"
 
     def as_dict(self) -> dict[str, Any]:
         return {

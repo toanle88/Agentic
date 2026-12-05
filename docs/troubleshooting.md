@@ -42,14 +42,22 @@ agentic doctor
 Doctor reports the specific configuration or provider availability reason in
 both its terminal and `--json` output. Provider command output is not included.
 
-Install and authenticate the provider selected in `agent_config.json`. For
-OpenRouter, export the configured key environment variable instead of putting
-the key in JSON:
+Install the provider CLI selected in `agent_config.json` and export its API
+credential or provider token. Agentic does not use native CLI or OAuth login
+state:
 
 ```bash
+export CODEX_API_KEY='your-key'
+# export GEMINI_API_KEY='your-key'
+# export ANTHROPIC_API_KEY='your-key'
+# export COPILOT_GITHUB_TOKEN='your-token'
 export OPENROUTER_API_KEY='your-key'
 agentic doctor
 ```
+
+For Copilot BYOK, use `COPILOT_PROVIDER_API_KEY` together with
+`COPILOT_PROVIDER_BASE_URL`. In isolated mode, list both variables in
+`sandbox.pass_env`. Never put credential values in `agent_config.json`.
 
 To switch providers, regenerate the personal configuration with `--force`, or
 copy a template from `examples/provider-configs/`:

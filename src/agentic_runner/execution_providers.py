@@ -28,7 +28,8 @@ from .file_boundaries import (
 )
 from .guidance import guidance_phase, guidance_prompt
 from .config import (
-    PROVIDER_API_KEY_ENV, provider_process_environment, sandbox_env_for_provider,
+    PROVIDER_API_KEY_ENV, PROVIDER_RUNTIME_API_KEY_ENV,
+    provider_process_environment, sandbox_env_for_provider,
 )
 from .git_policy import hardened_git_argv, hardened_git_environment
 from .persistence import atomic_write_text
@@ -833,6 +834,12 @@ def run_codex(worktree: Path, prompt: str, *, output: Path, readonly: bool = Fal
         canonical = PROVIDER_API_KEY_ENV.get("codex")
         if credential_name and credential_name != canonical and credential_name in pass_env and canonical:
             pass_env.append(canonical)
+        runtime_canonical = PROVIDER_RUNTIME_API_KEY_ENV.get("codex")
+        if (
+            credential_name and credential_name in pass_env
+            and runtime_canonical and runtime_canonical not in pass_env
+        ):
+            pass_env.append(runtime_canonical)
         result = _streamed_command(
             args, provider_worktree, label=label, log_file=output.with_suffix(".log"),
             timeout=timeout, codex_json=True, verbose=verbose, sandbox=sandbox,
@@ -1014,8 +1021,23 @@ def run_cli_provider(worktree: Path, prompt: str, *, output: Path,
     credential_name = api_key_env or PROVIDER_API_KEY_ENV.get(provider)
     sandbox_pass_env = sandbox_env_for_provider(provider, sandbox, credential_name)
     canonical = PROVIDER_API_KEY_ENV.get(provider)
-    if credential_name and credential_name != canonical and credential_name in sandbox_pass_env and canonical:
+    if (
+        credential_name and credential_name != canonical
+        and credential_name in sandbox_pass_env and canonical
+        and not (
+            provider == "copilot"
+            and credential_name == "COPILOT_PROVIDER_API_KEY"
+        )
+    ):
         sandbox_pass_env.append(canonical)
+    runtime_canonical = PROVIDER_RUNTIME_API_KEY_ENV.get(provider)
+    copilot_byok = provider == "copilot" and credential_name == "COPILOT_PROVIDER_API_KEY"
+    if (
+        credential_name and credential_name in sandbox_pass_env
+        and runtime_canonical and runtime_canonical not in sandbox_pass_env
+        and not copilot_byok
+    ):
+        sandbox_pass_env.append(runtime_canonical)
     if provider == "copilot" and host and "COPILOT_GH_HOST" not in sandbox_pass_env:
         sandbox_pass_env.append("COPILOT_GH_HOST")
     credential_value = os.environ.get(credential_name) if credential_name else None
